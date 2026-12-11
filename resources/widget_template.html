@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0 select-none">
+  <div class="py-2.5 space-y-3 min-w-0">
+    <!-- Top row: Word + Syllable stress + Active IPA -->
+    <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5 pb-2.5 border-b border-[var(--card-border)]">
+      <div class="flex items-baseline gap-3 min-w-0">
+        <div id="wordDisplay" class="text-2xl font-bold tracking-tight flex items-baseline flex-wrap gap-0.5"></div>
+        <span id="ipaDisplay" class="font-mono text-sm text-[var(--primary)]"></span>
+      </div>
+      <span id="descDisplay" class="text-xs text-[var(--muted-foreground)]"></span>
+    </div>
+
+    <!-- Button controls row -->
+    <div id="btnRow" class="flex flex-wrap items-center gap-2" role="group" aria-label="发音选项"></div>
+
+    <!-- Interactive Waveform Canvas -->
+    <div class="pt-0.5">
+      <div id="waveWrap" class="w-full rounded-md border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 cursor-pointer" title="点击播放当前发音">
+        <canvas id="waveCanvas" class="w-full block" style="height: 44px;"></canvas>
+      </div>
+      <div class="flex items-center justify-between pt-1.5 text-xs text-[var(--muted-foreground)]">
+        <span id="hintText">点击上方任意按钮或声波条即可发声</span>
+        <span id="durText" class="font-mono tabular-nums">0.00s</span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const PAYLOAD = __PAYLOAD_JSON__;
+    const SAMPLE_RATE = PAYLOAD.sampleRate || 14000;
+    const CLIPS = PAYLOAD.clips || [];
+
+    const STEP_TABLE = [
+      7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
+      34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
+      157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658,
+      724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024,
+      3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+      15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+    ];
+    const INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+
+    const clipMap = {};
+    const decodedPCM = {};
+    const wavePeaks = {};
+
+    function decodeADPCM(b64) {
+      const bin = atob(b64);
+      const len = bin.length;
+      const pcm = new Float32Array(len * 2);
+      let pred = 0, idx = 0, out = 0;
+      for (let i = 0; i < len; i++) {
+        const byte = bin.charCodeAt(i);
+        for (let shift = 0; shift <= 4; shift += 4) {
+          const code = (byte >> shift) & 0x0F;
+          const step = STEP_TABLE[idx];
+          let vpdiff = step >> 3;
+          if (code & 4) vpdiff += step;
+          if (code & 2) vpdiff += step >> 1;
+          if (code & 1) vpdiff += step >> 2;
+          pred = (code & 8) ? Math.max(-32768, pred - vpdiff) : Math.min(32767, pred + vpdiff);
+          idx = Math.max(0, Math.min(88, idx + INDEX_TABLE[code]));
+          pcm[out++] = pred / 32768;
+        }
+      }
+      return pcm;
+    }
+
+    function computePeaks(pcm, bars = 64) {
+      const block = Math.max(1, Math.floor(pcm.length / bars));
+      const peaks = new Float32Array(bars);
+      let maxVal = 0.01;
+      for (let i = 0; i < bars; i++) {
+        let sumSq = 0, count = 0;
+        const start = i * block;
+        const end = Math.min(pcm.length, start + block);
+        for (let j = start; j < end; j++) {
+          sumSq += pcm[j] * pcm[j];
+          count++;
+        }
+        const rms = count ? Math.sqrt(sumSq / count) : 0;
+        peaks[i] = rms;
+        if (rms > maxVal) maxVal = rms;
+      }
+      for (let i = 0; i < bars; i++) {
+        peaks[i] = Math.max(0.08, Math.min(1, peaks[i] / maxVal));
+      }
+      return peaks;
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    const btnRow = document.getElementById("btnRow");
+    const canvas = document.getElementById("waveCanvas");
+    const ctx2d = canvas.getContext("2d");
+    const wordDisplay = document.getElementById("wordDisplay");
+    const ipaDisplay = document.getElementById("ipaDisplay");
+    const descDisplay = document.getElementById("descDisplay");
+    const durText = document.getElementById("durText");
+    const hintText = document.getElementById("hintText");
+
+    for (const c of CLIPS) {
+      clipMap[c.key] = c;
+      decodedPCM[c.key] = decodeADPCM(c.b64);
+      wavePeaks[c.key] = computePeaks(decodedPCM[c.key], 64);
+
+      const btn = document.createElement("button");
+      btn.setAttribute("data-clip", c.key);
+      btn.innerHTML =
+        `<svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>` +
+        `<span>${escapeHtml(c.label)}</span>` +
+        (c.badge ? `<span class="font-mono opacity-80">${escapeHtml(c.badge)}</span>` : "");
+      btn.addEventListener("click", () => playClip(c.key));
+      btnRow.appendChild(btn);
+    }
+
+    let audioCtx = null;
+    let currentSource = null;
+    let activeKey = CLIPS.length ? CLIPS[0].key : "";
+    let playStartTime = 0;
+    let playDuration = activeKey ? decodedPCM[activeKey].length / SAMPLE_RATE : 0;
+    let isPlaying = false;
+    let rafId = null;
+
+    function renderWordHeader(key, progress = -1) {
+      const c = clipMap[key];
+      if (!c) return;
+      ipaDisplay.textContent = c.ipa || "";
+      descDisplay.textContent = c.desc || "";
+      const dur = decodedPCM[key].length / SAMPLE_RATE;
+      durText.textContent = dur.toFixed(2) + "s";
+
+      const parts = c.parts || [{ text: PAYLOAD.word || "", stress: true }];
+      const activeIdx = progress >= 0 ? Math.min(parts.length - 1, Math.floor(progress * parts.length)) : -1;
+      const html = [];
+      parts.forEach((p, idx) => {
+        if (p.sep) {
+          html.push(`<span class="text-[var(--muted-foreground)] font-normal mx-0.5">${escapeHtml(p.sep)}</span>`);
+          return;
+        }
+        const cls = ["transition-colors duration-100"];
+        if (p.stress) cls.push("underline decoration-2 underline-offset-4 decoration-[var(--primary)]");
+        if (idx === activeIdx) cls.push("text-[var(--primary)]");
+        html.push(`<span class="${cls.join(" ")}">${escapeHtml(p.text)}</span>`);
+      });
+      wordDisplay.innerHTML = html.join("");
+    }
+
+    function updateButtons() {
+      btnRow.querySelectorAll("button[data-clip]").forEach(btn => {
+        const selected = btn.getAttribute("data-clip") === activeKey;
+        if (selected) {
+          btn.className = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-all cursor-pointer bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)] shadow-sm";
+        } else {
+          btn.className = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-all cursor-pointer bg-[var(--card)] text-[var(--foreground)] border-[var(--card-border)] hover:border-[var(--primary)]";
+        }
+      });
+    }
+
+    function drawWaveform(progress = -1) {
+      if (!activeKey || !wavePeaks[activeKey]) return;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(120, rect.width);
+      const h = 44;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx2d.clearRect(0, 0, w, h);
+
+      const styles = getComputedStyle(document.documentElement);
+      const primaryColor = styles.getPropertyValue("--primary").trim() || "#3b82f6";
+      const mutedColor = styles.getPropertyValue("--muted-foreground").trim() || "#888888";
+
+      const peaks = wavePeaks[activeKey];
+      const bars = peaks.length;
+      const gap = Math.max(2, Math.min(4, w / (bars * 2.4)));
+      const barW = Math.max(2, (w - gap * (bars - 1)) / bars);
+
+      for (let i = 0; i < bars; i++) {
+        const ratio = i / bars;
+        const barH = Math.max(4, peaks[i] * (h - 6));
+        const x = i * (barW + gap);
+        const y = (h - barH) / 2;
+
+        ctx2d.save();
+        if (progress >= 0 && ratio <= progress) {
+          ctx2d.fillStyle = primaryColor;
+          ctx2d.globalAlpha = 0.95;
+        } else {
+          ctx2d.fillStyle = mutedColor;
+          ctx2d.globalAlpha = 0.32;
+        }
+        ctx2d.beginPath();
+        const r = Math.min(barW / 2, 2);
+        if (ctx2d.roundRect) {
+          ctx2d.roundRect(x, y, barW, barH, r);
+        } else {
+          ctx2d.rect(x, y, barW, barH);
+        }
+        ctx2d.fill();
+        ctx2d.restore();
+      }
+    }
+
+    function buildWavBlobUrl(pcm) {
+      const numSamples = pcm.length;
+      const buffer = new ArrayBuffer(44 + numSamples * 2);
+      const view = new DataView(buffer);
+      const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+      writeStr(0, "RIFF");
+      view.setUint32(4, 36 + numSamples * 2, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, SAMPLE_RATE, true);
+      view.setUint32(28, SAMPLE_RATE * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, "data");
+      view.setUint32(40, numSamples * 2, true);
+      for (let i = 0; i < numSamples; i++) {
+        const s = Math.max(-1, Math.min(1, pcm[i]));
+        view.setInt16(44 + i * 2, s < 0 ? s * 32768 : s * 32767, true);
+      }
+      return URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
+    }
+
+    function stopCurrent() {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (currentSource) {
+        try { currentSource.stop(); } catch (_) {}
+        currentSource = null;
+      }
+      isPlaying = false;
+    }
+
+    async function playClip(key) {
+      if (!decodedPCM[key]) return;
+      stopCurrent();
+      activeKey = key;
+      updateButtons();
+
+      const pcm = decodedPCM[key];
+      playDuration = pcm.length / SAMPLE_RATE;
+      hintText.textContent = "正在播放发音…";
+
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!audioCtx) audioCtx = new AudioCtx();
+        if (audioCtx.state === "suspended") await audioCtx.resume();
+
+        const audioBuf = audioCtx.createBuffer(1, pcm.length, SAMPLE_RATE);
+        audioBuf.getChannelData(0).set(pcm);
+
+        const src = audioCtx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(audioCtx.destination);
+
+        currentSource = src;
+        isPlaying = true;
+        playStartTime = audioCtx.currentTime;
+
+        const tick = () => {
+          if (!isPlaying) return;
+          const elapsed = audioCtx.currentTime - playStartTime;
+          const p = Math.min(1, Math.max(0, elapsed / playDuration));
+          drawWaveform(p);
+          renderWordHeader(activeKey, p);
+          if (p < 1) {
+            rafId = requestAnimationFrame(tick);
+          }
+        };
+        rafId = requestAnimationFrame(tick);
+
+        src.onended = () => {
+          if (currentSource === src) {
+            isPlaying = false;
+            currentSource = null;
+            drawWaveform(-1);
+            renderWordHeader(activeKey, -1);
+            hintText.textContent = "点击任意按钮或声波条即可再次播放";
+          }
+        };
+
+        src.start(0);
+      } catch (err) {
+        const url = buildWavBlobUrl(pcm);
+        const audio = new Audio(url);
+        audio.onended = () => {
+          URL.revokeObjectURL(url);
+          drawWaveform(-1);
+          renderWordHeader(activeKey, -1);
+          hintText.textContent = "点击任意按钮或声波条即可再次播放";
+        };
+        audio.play().catch(() => {
+          hintText.textContent = "浏览器阻止了自动播放，请再次点击按钮";
+        });
+      }
+    }
+
+    document.getElementById("waveWrap").addEventListener("click", () => {
+      if (activeKey) playClip(activeKey);
+    });
+
+    window.addEventListener("themechange", () => drawWaveform(-1));
+    new ResizeObserver(() => drawWaveform(isPlaying ? 0.5 : -1)).observe(canvas);
+
+    if (activeKey) {
+      updateButtons();
+      renderWordHeader(activeKey, -1);
+      drawWaveform(-1);
+    }
+  </script>
+</body>
+</html>
