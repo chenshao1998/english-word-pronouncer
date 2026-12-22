@@ -1,0 +1,4 @@
+interface:
+  display_name: "陈少 · 英语单词朗读"
+  short_description: "用本机语音合成美音、英音和慢速拆读，生成带波形和音标的可播放 HTML。"
+  default_prompt: "请使用 $english-word-pronouncer。请用示例词 apple 生成美音、英音和慢速三段发音。"

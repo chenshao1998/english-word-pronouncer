@@ -219,7 +219,7 @@ def main():
     template_path = Path(__file__).resolve().parent.parent / "resources" / "widget_template.html"
     template_html = template_path.read_text(encoding="utf-8")
     payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    final_html = template_html.replace("__PAYLOAD_JSON__", payload_json)
+    final_html = template_html.replace("__PAYLOAD_JSON__", payload_json.replace("<", "\\u003c"))
 
     out_html = Path(args.output_html) if args.output_html else (scratch_dir / "rendered_widget.html")
     out_html.write_text(final_html, encoding="utf-8")

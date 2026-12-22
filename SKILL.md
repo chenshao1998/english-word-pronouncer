@@ -7,6 +7,8 @@ description: >-
   Trigger whenever the user asks how to pronounce or read an English word, acronym,
   or technical term (e.g., "xxx怎么读", "xxx怎么发音", "要求有发音", "读一下xxx",
   "how to pronounce xxx") or inputs an English word to get clickable audio pronunciation.
+metadata:
+  version: "1.0.0"
 ---
 
 # English Word Pronouncer
@@ -14,7 +16,9 @@ description: >-
 Turn any English word, acronym, or technical term into a compact, clickable, inline
 real-audio pronunciation widget embedded directly in the chat, followed by a brief note.
 
-## Strict Output Format
+If the host cannot render agent-embed or lacks write_file, save the HTML locally and return a clickable file link. Do not invent a successful embed.
+
+## Strict Output Format (hosts with agent-embed)
 
 Do **not** write redundant phonetic bullet lists or lengthy explanations **above** the
 widget. Once the artifact is created, respond directly with:
@@ -51,11 +55,11 @@ for `Nginx`, `"veet"` for `Vite`, `"coo-ber-net-ees"` for `Kubernetes`).
 
 ### 2. Generate Audio & Render Widget HTML
 
-Run the helper script [build_pronunciation_widget.py](./scripts/build_pronunciation_widget.py)
+From the installed Skill directory, run the helper script [build_pronunciation_widget.py](./scripts/build_pronunciation_widget.py)
 with a JSON config written to `<Artifact Directory Path>/scratch/pronounce_cfg.json`:
 
 ```bash
-python3 ~/.gemini/config/skills/english-word-pronouncer/scripts/build_pronunciation_widget.py \
+python3 ./scripts/build_pronunciation_widget.py \
   --config "<Artifact Directory Path>/scratch/pronounce_cfg.json" \
   --scratch-dir "<Artifact Directory Path>/scratch"
 ```
